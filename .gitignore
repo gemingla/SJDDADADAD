@@ -1,0 +1,30 @@
+# 运行时数据（含账号/token，绝不入库）
+data/
+*.pid
+*.log
+*.db
+*.db-shm
+*.db-wal
+
+# 缓存与临时文件
+__pycache__/
+*.pyc
+*.pyo
+.tmp/
+temp/
+*.tmp
+*.bak
+*.safe
+*.orig
+
+# 本地配置
+config.local.*
+.env
+
+# 虚拟环境
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
