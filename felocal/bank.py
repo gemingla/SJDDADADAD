@@ -23,11 +23,21 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(os.path.dirname(HERE), "data", "bank.db")
+
+
+def _app_dir() -> str:
+    """数据目录根：源码运行时是项目根，打包成 exe 后是 exe 所在目录"""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(HERE)
+
+
+DB_PATH = os.path.join(_app_dir(), "data", "bank.db")
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None

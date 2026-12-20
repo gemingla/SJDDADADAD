@@ -13,6 +13,22 @@
 - **快速清理**：单题跟读作业的一键评分改写（详见 `reports/`）
 - **常驻守护**：开机自启、进程守护、原子写入状态
 
+## 📦 独立桌面版（免安装 exe）
+
+从 [Releases](https://github.com/gemingla/SJDDADADAD/releases) 下载 `SJDDADADAD.exe`，双击即可运行——**不需要 Python，不需要登录，不用装任何东西**。
+
+- 单文件可执行（约 10 MB），读取本机 E听说 已下载的资源包
+- 首次启动自动扫描 `%APPDATA%\ETS` 建本地题库（数据放在 exe 同目录 `data/`）
+- 打开 E听说 做题时，窗口会自动显示当前题目的答案，跟随题型切换
+- 纯离线：不联网、不占会话、与 E听说 客户端共存
+
+自己打包：
+
+```powershell
+pip install pyinstaller
+python build_desktop.py        # 产物：dist/SJDDADADAD.exe
+```
+
 ## 快速开始
 
 ### 环境
@@ -54,7 +70,9 @@ felocal/
   cdp.py            极简 WebSocket/CDP 客户端
   etlive.py         CDP 实时题型与小题识别
   autoclear.py      快速清理（单题评分改写）
+  localbank.py      从本地资源包离线建库（独立版首次启动用）
   ...
+build_desktop.py    打包独立桌面版 exe（PyInstaller）
 web/index.html      网页端（液态玻璃）
 docs/               从 Fuck_ets100 公开文档整理的协议说明
 reports/            逆向研究报告（脱敏）

@@ -22,8 +22,13 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+# 打包成 exe 后 __file__ 在临时解压目录里，数据目录要跟着 exe 走
+if getattr(sys, "frozen", False):
+    HERE = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
 from felocal import bank, localpack, screen_ocr  # noqa: E402
 
@@ -244,6 +249,16 @@ class App:
             bs = bank.stats()
         except Exception:
             bs = {"questions": 0, "homeworks": 0, "sections": 0, "sizeMB": 0}
+
+        # 独立版首次运行：题库为空 → 直接从本地资源包建库（离线/零登录）
+        if not bs.get("questions"):
+            try:
+                from felocal import localbank
+                r = localbank.build_from_local()
+                if r.get("questions"):
+                    bs = bank.stats()
+            except Exception:
+                pass
 
         if bs["questions"]:
             self.hw_list = bank.list_homeworks()
