@@ -36,6 +36,7 @@ def main() -> int:
     cmd = [
         sys.executable, "-X", "utf8", "-m", "PyInstaller",
         "--noconfirm", "--clean", "--onefile", "--windowed",
+        "--uac-admin",
         "--name", "SJDDADADAD",
         "--icon", os.path.join(HERE, "packaging_icon.ico"),
         "--distpath", os.path.join(HERE, "dist"),
