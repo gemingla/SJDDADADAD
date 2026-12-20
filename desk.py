@@ -15,6 +15,7 @@ SJDDADADAD 桌面程序 —— 离线题库 + 自动跟题。
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -59,6 +60,7 @@ class App:
         self.hits = 0
         self._ets_shown = False
         self._all_questions: list[dict] = []
+        self._mem_state: dict = {"ok": False, "reason": "启动中", "ts": 0.0}
 
         # 写 pid 文件，watcher.py 靠它判断本程序是否在跑（零弹窗）
         self._write_pid()
@@ -74,8 +76,46 @@ class App:
         self._keys()
         self._load_bank()
 
+        # 内嵌内存读取：自己读 E听说 进程内存（需管理员权限），
+        # 每 0.5 秒写一次 data/current_qid.json，供 localpack 判定当前题
+        if "--no-mem" not in sys.argv:
+            threading.Thread(target=self._mem_loop, daemon=True).start()
+
         if watch_ets:
             threading.Thread(target=self._watch_ets, daemon=True).start()
+
+    # ─────────── 内存读取（内嵌 memwatch） ───────────
+    def _mem_loop(self):
+        """每 0.5 秒读一次 E听说 内存，原子写入 current_qid.json"""
+        try:
+            from felocal import memread
+        except Exception as e:
+            self._mem_state = {"ok": False, "reason": f"memread 加载失败: {e}",
+                               "ts": time.time()}
+            return
+        out = os.path.join(HERE, "data", "current_qid.json")
+        try:
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+        except Exception:
+            pass
+        last_key = None
+        while True:
+            try:
+                r = memread.probe()
+                key = (r.get("entityId"), r.get("order"), r.get("reason"))
+                if key != last_key or r.get("ok"):
+                    tmp = out + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(r, f, ensure_ascii=False)
+                    os.replace(tmp, out)
+                    last_key = key
+                self._mem_state = {"ok": bool(r.get("ok")),
+                                   "reason": r.get("reason") or "",
+                                   "ms": r.get("ms"), "ts": time.time()}
+            except Exception as e:
+                self._mem_state = {"ok": False, "reason": str(e)[:60],
+                                   "ts": time.time()}
+            time.sleep(0.5)
 
     # ─────────── 样式 ───────────
     def _write_pid(self):
@@ -531,12 +571,17 @@ class App:
 
         if not running:
             self.stem.configure(text="E听说 未运行")
-            hint = "打开 E听说 后本窗口会自动弹出"
+            hint = "打开 E听说 并进入作业，本窗口会自动读取内存显示当前题目的答案"
             color = FG3
         elif not qid:
             self.stem.configure(text="你并没在做题目")
-            hint = ("在 E听说 里进入一份作业的做题页，答案会自动出现\n"
-                    "（每 2 秒检测一次题目 ID）")
+            ms = str(self._mem_state.get("reason") or "")
+            if "权限" in ms or "管理员" in ms:
+                hint = ("读取 E听说 内存需要管理员权限\n"
+                        "请关闭本窗口，右键 →「以管理员身份运行」")
+            else:
+                hint = ("在 E听说 里进入一份作业的做题页，答案会自动出现\n"
+                        "（已内嵌内存读取，每 0.5 秒检测一次当前题目）")
             color = PINK
         else:
             self.stem.configure(text="你并没在做题目")
@@ -588,7 +633,9 @@ class App:
         self.foot.configure(
             text=f"✓ real_id={d.get('realId')}"
                  + (f" · {pos}" if pos else "")
-                 + f" · {age:.0f} 秒前" + (" [音频定位]" if sub_by == "audio" else ""))
+                 + f" · {age:.0f} 秒前"
+                 + (" [内存定位]" if sub_by == "memory"
+                    else " [音频定位]" if sub_by == "audio" else ""))
 
     def _auto_show(self, q, score):
         self.questions = [q]
