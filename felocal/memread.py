@@ -61,17 +61,79 @@ _name_cache: dict[int, str] = {}
 
 
 # ─────────── 进程访问 ───────────
+_debug_ready = False
+_last_open_err = 0
+
+
+def enable_debug_privilege() -> bool:
+    """启用当前进程令牌里的 SeDebugPrivilege（管理员下默认禁用，必须先开启）"""
+    global _debug_ready
+    if _debug_ready:
+        return True
+    TOKEN_ADJUST_PRIVILEGES = 0x0020
+    TOKEN_QUERY = 0x0008
+    SE_PRIVILEGE_ENABLED = 0x00000002
+
+    class LUID(ctypes.Structure):
+        _fields_ = [("LowPart", wt.DWORD), ("HighPart", wt.LONG)]
+
+    class LUID_AND_ATTRIBUTES(ctypes.Structure):
+        _fields_ = [("Luid", LUID), ("Attributes", wt.DWORD)]
+
+    class TOKEN_PRIVILEGES(ctypes.Structure):
+        _fields_ = [("PrivilegeCount", wt.DWORD),
+                    ("Privileges", LUID_AND_ATTRIBUTES * 1)]
+
+    adv = ctypes.windll.advapi32
+    htok = wt.HANDLE()
+    if not adv.OpenProcessToken(kernel32.GetCurrentProcess(),
+                                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                                ctypes.byref(htok)):
+        return False
+    try:
+        luid = LUID()
+        if not adv.LookupPrivilegeValueW(None, "SeDebugPrivilege", ctypes.byref(luid)):
+            return False
+        tp = TOKEN_PRIVILEGES()
+        tp.PrivilegeCount = 1
+        tp.Privileges[0].Luid = luid
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
+        ok = adv.AdjustTokenPrivileges(htok, False, ctypes.byref(tp),
+                                       ctypes.sizeof(tp), None, None)
+        # AdjustTokenPrivileges 成功返回 True 时还需 GetLastError()==0
+        err = kernel32.GetLastError()
+        if ok and err == 0:
+            _debug_ready = True
+            return True
+        return False
+    finally:
+        kernel32.CloseHandle(htok)
+
+
 def ets_pids() -> list[int]:
     try:
         from felocal.screen_ocr import _enum_pids_by_name
-        return _enum_pids_by_name("ETSShell")
+        out = []
+        for name in ("ETSShell", "Ets", "ETS100"):
+            for pid in _enum_pids_by_name(name):
+                if pid not in out:
+                    out.append(pid)
+        return out
     except Exception:
         return []
 
 
 def open_proc(pid: int):
-    return kernel32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
-                                False, pid) or None
+    global _last_open_err
+    enable_debug_privilege()
+    h = kernel32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid)
+    if h:
+        _last_open_err = 0
+        return h
+    # 回退 LIMITED_INFORMATION（部分受限进程拒绝 QUERY_INFORMATION）
+    h = kernel32.OpenProcess(0x1000 | PROCESS_VM_READ, False, pid)
+    _last_open_err = kernel32.GetLastError() if not h else 0
+    return h or None
 
 
 def regions(h, min_size: int = 4096, max_size: int = 64 * 1024 * 1024):
@@ -174,7 +236,10 @@ def probe(max_mb: int = 300, early_exit: bool = True) -> dict:
         except Exception:
             pass
     if not procs:
-        return {"ok": False, "reason": "需要管理员权限", "ms": 0}
+        adm = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        rsn = (f"无法打开进程（OpenProcess 错误码 {_last_open_err}）" if adm
+               else "需要管理员权限（请以管理员身份运行本程序）")
+        return {"ok": False, "reason": rsn, "ms": 0}
 
     procs.sort(key=lambda x: -x[1])
 

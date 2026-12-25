@@ -16,12 +16,27 @@ SJDDADADAD 独立桌面版 —— 纯内存跟题窗口。
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 import threading
 import time
 import tkinter as tk
 from tkinter import ttk
+
+
+def _ensure_single_instance() -> bool:
+    """命名 Mutex 防多开：已运行则激活已有窗口并退出"""
+    u32 = ctypes.windll.user32
+    k32 = ctypes.windll.kernel32
+    k32.CreateMutexW(None, False, "SJDDADADAD_DeskSingleInstance_Mutex")
+    if k32.GetLastError() == 183:   # ERROR_ALREADY_EXISTS
+        hwnd = u32.FindWindowW(None, "SJDDADADAD · 内存跟题（纯离线）")
+        if hwnd:
+            u32.ShowWindow(hwnd, 9)
+            u32.SetForegroundWindow(hwnd)
+        return False
+    return True
 
 HERE = (os.path.dirname(os.path.abspath(sys.executable))
         if getattr(sys, "frozen", False)
@@ -224,13 +239,27 @@ class App:
                                           else f"内存：{r or '未检测到当前题'}" )))
 
                 if self.auto and not self._manual:
-                    d = localpack.parse_doing()
-                    if d and d.get("questions"):
-                        pk = f"{d.get('realId')}:{d.get('subIndex')}"
-                        if pk != self._pack_key:
-                            self._pack_key = pk
-                        self.root.after(0, lambda dd=d:
-                                        self._auto_show_pack(dd))
+                    mem = localpack.read_current_qid()
+                    eid = str(mem.get("entityId")) if mem and mem.get("entityId") else ""
+                    if eid:
+                        packs = [p for p in localpack.list_packs()
+                                 if str(p["realId"]) == eid]
+                        d = localpack.parse_pack(packs[0]["path"]) if packs else None
+                        if d and d.get("questions"):
+                            qs = d["questions"]
+                            try:
+                                order = int(mem.get("order") or 1)
+                            except (TypeError, ValueError):
+                                order = 1
+                            sub_idx = order - 1 if 1 <= order <= len(qs) else 0
+                            d["subIndex"] = sub_idx
+                            d["subTotal"] = len(qs)
+                            d["subBy"] = "memory"
+                            d["age"] = 0.0
+                            self.root.after(0, lambda dd=d:
+                                            self._auto_show_pack(dd))
+                        else:
+                            self.root.after(0, lambda e=eid: self._show_miss(e))
                     else:
                         self.root.after(0, lambda s=st: self._show_idle(s))
             except Exception:
@@ -245,6 +274,27 @@ class App:
             self.root.after(1200, lambda: self.root.attributes("-topmost", False))
         except Exception:
             pass
+
+    def _show_miss(self, eid: str):
+        """内存拿到了题目 ID，但本地还没有对应资源包——明确提示，不乱显示别的题"""
+        self.questions = []
+        self.idx = 0
+        self._pack_key = ""
+        self.sec_lbl.configure(text="")
+        for w in self.box.winfo_children():
+            w.destroy()
+        self.stem.configure(text=f"内存定位到题目 ID：{eid}")
+        outer = tk.Frame(self.box, bg=LINE)
+        outer.pack(fill="x", padx=(8, 12), pady=16)
+        tk.Label(outer,
+                 text="本地还没有这道题的离线资源包，或这是词汇训练题型。\n"
+                      "普通朗读/选择题请在 E听说 里完整打开一次该题（自动解压资源包）；\n"
+                      "词汇训练「一键完成」请使用网页端。",
+                 bg=BG2, fg=FG2, anchor="w", justify="left", wraplength=760,
+                 font=("Microsoft YaHei UI", 10), padx=16, pady=20).pack(
+                     fill="x", padx=1, pady=1)
+        self.pos.configure(text="")
+        self.foot.configure(text="")
 
     def _show_idle(self, st: dict):
         self.questions = []
@@ -378,4 +428,5 @@ class App:
 
 
 if __name__ == "__main__":
-    App().run()
+    if _ensure_single_instance():
+        App().run()
