@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 
 # 打包成 exe 后 __file__ 在临时解压目录里，数据目录要跟着 exe 走
 if getattr(sys, "frozen", False):
@@ -61,6 +61,7 @@ class App:
         self._ets_shown = False
         self._all_questions: list[dict] = []
         self._mem_state: dict = {"ok": False, "reason": "启动中", "ts": 0.0}
+        self._cur_hw_id = None
 
         # 写 pid 文件，watcher.py 靠它判断本程序是否在跑（零弹窗）
         self._write_pid()
@@ -188,6 +189,23 @@ class App:
             b.pack(side="left", padx=3)
             if txt.startswith("自动跟题"):
                 self.auto_btn = b
+
+        # 词汇训练：同步列表 + 一键完成（选中词汇作业时显示）
+        b_sync = tk.Button(bar, text="同步词汇", command=self.sync_vocab_jobs,
+                           bg=BG2, fg=FG, activebackground=PINK_SOFT,
+                           relief="flat", font=("Microsoft YaHei UI", 9),
+                           padx=10, pady=3, cursor="hand2",
+                           highlightthickness=1, highlightbackground=LINE)
+        b_sync.pack(side="left", padx=(10, 3))
+        self.vocab_sync_btn = b_sync
+
+        b_vc = tk.Button(bar, text="一键完成", command=self.do_vocab_complete,
+                         bg="#9be8c8", fg="#065f46",
+                         activebackground="#7be3be",
+                         relief="flat", font=("Microsoft YaHei UI", 9, "bold"),
+                         padx=12, pady=3, cursor="hand2")
+        self.vocab_btn = b_vc
+        # 默认不显示，选中词汇作业时再 pack
 
         main = tk.Frame(self.root, bg=BG)
         main.pack(fill="both", expand=True, padx=12, pady=(4, 10))
@@ -326,24 +344,113 @@ class App:
         sel = self.tree.selection()
         if not sel:
             return
+        self._cur_hw_id = str(sel[0])
         c = bank._connect()
         rows = c.execute("""
-            SELECT q.*, s.group_name, s.type_label
+            SELECT q.*, s.group_name, s.type_label, s.tag
             FROM question q JOIN section s ON s.real_id=q.real_id
             WHERE s.homework_id=?
             ORDER BY s.seq, q.ord
         """, (sel[0],)).fetchall()
         self.questions = []
+        is_vocab = False
         for r in rows:
+            if str(r["tag"] or "").startswith("vocab_"):
+                is_vocab = True
             q = bank._row_to_q(r)
             q["group"] = r["group_name"]
             q["typeLabel"] = r["type_label"]
             self.questions.append(q)
         self.idx = 0
+        if is_vocab and not self._cur_hw_id.startswith("local:"):
+            self.vocab_btn.pack(side="left", padx=3)
+        else:
+            self.vocab_btn.pack_forget()
         if self.questions:
             self._show(self.questions[0])
         else:
             self._empty("这份作业没有题目")
+
+    # ─────────── 词汇训练：同步 + 一键完成 ───────────
+    def sync_vocab_jobs(self):
+        """从服务器拉账号的词汇训练作业进本地题库（不联网状态下给提示）"""
+        if getattr(self, "_vocab_syncing", False):
+            return
+        self._vocab_syncing = True
+        self.vocab_sync_btn.configure(state="disabled", text="同步中…")
+        self.foot.configure(text="正在从服务器同步词汇训练作业…")
+
+        def work():
+            try:
+                from felocal import vocab
+                r = vocab.sync_to_bank()
+            except Exception as e:
+                r = {"ok": False, "error": str(e)[:120]}
+
+            def done():
+                self._vocab_syncing = False
+                self.vocab_sync_btn.configure(state="normal", text="同步词汇")
+                if r.get("ok"):
+                    self.foot.configure(
+                        text=f"✓ 词汇作业同步完成：{r.get('count', 0)} 份已入库")
+                    # 刷新左侧列表
+                    for item in self.tree.get_children():
+                        self.tree.delete(item)
+                    for h in bank.list_homeworks():
+                        self.tree.insert("", "end", iid=str(h["id"]),
+                                         text=h["name"][:40],
+                                         values=(h.get("status") or "",))
+                else:
+                    self.foot.configure(text="同步失败：" + str(r.get("error")))
+                    messagebox.showwarning("同步词汇作业",
+                                           str(r.get("error") or "同步失败"))
+            self.root.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def do_vocab_complete(self):
+        hid = self._cur_hw_id
+        if not hid or str(hid).startswith("local:"):
+            messagebox.showinfo("一键完成", "请先在左侧列表点击选中一份词汇训练作业。")
+            return
+        n = len(self.questions)
+        if not messagebox.askyesno(
+                "词汇训练一键完成",
+                f"将把「{self.questions[0].get('typeLabel') if self.questions else '词汇'}」"
+                f"这份作业的 {n} 道题全部按正确答案提交。\n\n"
+                "无需麦克风、无需先在 E听说 里做，提交后自动回读分数。\n确认开始吗？"):
+            return
+        self.vocab_btn.configure(state="disabled", text="提交中…")
+        self.foot.configure(text="正在提交词汇训练答案…")
+
+        def work():
+            try:
+                from felocal import vocab
+                r = vocab.complete_vocab(str(hid))
+            except Exception as e:
+                r = {"ok": False, "error": str(e)[:120]}
+
+            def done():
+                self.vocab_btn.configure(state="normal", text="一键完成")
+                if r.get("ok"):
+                    pt = r.get("point")
+                    msg = f"已提交 {r.get('count')} 题。\n"
+                    if pt is not None:
+                        msg += f"得分：{pt} 分\n"
+                    if r.get("complete") is not None:
+                        msg += f"完成度：{r.get('complete')}%\n"
+                    if r.get("skipped"):
+                        msg += f"另有 {len(r['skipped'])} 题需朗读跳过。"
+                    messagebox.showinfo("一键完成成功", msg.strip())
+                    # 更新列表里的分数显示
+                    st = "已完成"
+                    self.tree.item(str(hid), values=(st,))
+                    self.foot.configure(text=f"✓ 一键完成：{pt or ''} 分")
+                else:
+                    messagebox.showerror("一键完成失败",
+                                         str(r.get("error") or "未知错误"))
+                    self.foot.configure(text="一键完成失败：" + str(r.get("error")))
+            self.root.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
 
     # ─────────── 渲染 ───────────
     def _empty(self, msg):
@@ -439,6 +546,8 @@ class App:
 
     # ─────────── 搜索 ───────────
     def do_search(self):
+        self._cur_hw_id = None
+        self.vocab_btn.pack_forget()
         q = self.search.get().strip()
         if not q or q == "输入题干关键词回车搜索…":
             return
@@ -556,6 +665,8 @@ class App:
 
     def _show_idle(self, st: dict):
         """没在做题 —— 明确提示，不显示旧题"""
+        self._cur_hw_id = None
+        self.vocab_btn.pack_forget()
         self.questions = []
         self.idx = 0
         self.cur = None
@@ -603,6 +714,8 @@ class App:
 
     def _auto_show_pack(self, d: dict):
         """显示本地资源包的内容（按小题索引定位）"""
+        self._cur_hw_id = None
+        self.vocab_btn.pack_forget()
         qs = []
         for i, q in enumerate(d.get("questions") or []):
             q = dict(q)

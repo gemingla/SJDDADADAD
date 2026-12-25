@@ -222,6 +222,60 @@ def score_info(token: str, homework_id: str, resource_id: str = "239") -> dict:
     }
 
 
+def sync_to_bank() -> dict:
+    """
+    把账号里所有词汇训练作业（待完成 + 历史）拉下来写入本地题库 bank.db。
+    供桌面独立版使用——词汇作业没有本地 ZIP 资源包，纯本地扫描扫不到。
+    """
+    from . import service
+    st = store.load()
+    token = st.get("token") or ""
+    phone = st.get("phone") or ""
+    pwd = st.get("password") or ""
+    if not token and phone and pwd:
+        service.login_password(phone, pwd)
+        token = store.load().get("token") or ""
+    if not token:
+        return {"ok": False, "error": "未登录，请先配置账号"}
+
+    pid = st.get("parent_account_id")
+    found = {}
+    for status in ("1", "2"):
+        try:
+            _, items = P.list_homeworks(token, pid, status=status)
+        except P.EtsError as e:
+            if e.code == 20004 and phone and pwd:
+                service.login_password(phone, pwd)
+                token = store.load().get("token") or ""
+                try:
+                    _, items = P.list_homeworks(token, pid, status=status)
+                except Exception:
+                    continue
+            else:
+                continue
+        for h in items:
+            if is_vocab(h.raw):
+                found[str(h.id)] = h
+
+    ok_n = 0
+    for hid, h in found.items():
+        rid = str(h.raw.get("resource_id") or "239")
+        r = parse_vocab(token, hid, resource_id=rid, name=h.name, raw=h.raw)
+        if r.get("ok"):
+            si = score_info(token, hid, rid)
+            if si.get("point"):
+                try:
+                    c = bank._connect()
+                    c.execute("UPDATE homework SET point=?, total=?, status=? WHERE id=?",
+                              (si["point"], si["total"], "已完成", str(hid)))
+                    c.commit()
+                except Exception:
+                    pass
+            ok_n += 1
+
+    return {"ok": True, "count": len(found), "banked": ok_n}
+
+
 # ─────────────────────────── 一键完成 ───────────────────────────
 
 # 可纯 API 作答的题型（不需要麦克风录音）：
