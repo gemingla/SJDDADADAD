@@ -190,13 +190,24 @@ def current_pack(root: str = "", window: float = 0) -> dict | None:
     return top
 
 
+_memory_probe: dict = {}
+
+
+def set_memory_probe(r: dict | None) -> None:
+    """进程内内存结果直接传入（独立桌面版用，零磁盘写入）"""
+    global _memory_probe
+    _memory_probe = r or {}
+
+
 def read_current_qid() -> dict | None:
     """
-    读内存守护写下的「当前题目」信息（data/current_qid.json）。
-
-    memwatch.py 以管理员身份常驻，每 0.5 秒写一次；
-    主程序普通权限读文件即可，不需要提权。
+    读当前题目信息：优先用进程内内存桥（桌面 exe），否则读 memwatch 写的文件。
     """
+    if _memory_probe:
+        d = _memory_probe
+        if d.get("ok") and time.time() - float(d.get("ts") or 0) <= 5:
+            return d
+
     fp = os.path.join(_app_dir(), "data", "current_qid.json")
     if not os.path.exists(fp):
         return None

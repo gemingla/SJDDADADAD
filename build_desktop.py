@@ -9,9 +9,8 @@
     dist/SJDDADADAD.exe
 
 说明：
-    * 窗口程序读取 %APPDATA%\\ETS 下 E听说 已下载的资源包，离线运行
-    * 首次启动会从本地资源包自动建库（data/bank.db，放在 exe 同目录）
-    * 自动跟题依赖 E听说 客户端开放的 CDP 端口（127.0.0.1:10086）
+    * 纯内存跟题：读取 E听说 进程内存定位当前题，从本地资源包显示答案
+    * 不建本地题库、不联网、不带一键完成；需管理员权限读内存
 """
 from __future__ import annotations
 
@@ -29,6 +28,8 @@ EXCLUDES = [
     "pytesseract", "PIL",
     "sklearn", "torch", "tensorflow", "openai",
     "openpyxl", "docx", "pptx",
+    # 精简版桌面只跟题：排除题库/联网/词汇一键完成模块（网页端保留）
+    "bank", "localbank", "vocab", "service", "protocol", "autoclear",
 ]
 
 
