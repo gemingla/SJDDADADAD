@@ -484,14 +484,6 @@ def _pick_active(root: str = "") -> dict | None:
     if not packs:
         return None
 
-    # ── 判据 0：内存 entity_id（程序内嵌内存读取，每 0.5 秒刷新）──
-    qid = read_current_qid()
-    if qid and qid.get("entityId"):
-        eid = str(qid["entityId"])
-        hit = next((p for p in packs if p["realId"] == eid), None)
-        if hit:
-            return hit
-
     # ── 判据 1：CDP 实时状态 ──
     live = _read_live_state()
     if live.get("ok"):
@@ -670,11 +662,6 @@ def doing_state(root: str = "", idle: float = IDLE_SECONDS) -> dict:
     now = time.time()
     age = now - top["atime"]
 
-    # 内存刚读到这道题 → 它就是在做的题（不依赖文件 atime）
-    mem = read_current_qid()
-    mem_ok = bool(mem and mem.get("entityId")
-                  and str(mem.get("entityId")) == str(top.get("realId")))
-
     # ── 核心判据：拿题目 ID ──
     raw = read_pack(top["path"])
     qid = ""
@@ -688,14 +675,13 @@ def doing_state(root: str = "", idle: float = IDLE_SECONDS) -> dict:
                 "pack": top, "questionId": "",
                 "reason": "没拿到题目 ID —— 没在做题"}
 
-    # 资源包太久没被读 → 没在做题（内存正在命中当前题时除外）
-    if age > idle and not mem_ok:
+    # 资源包太久没被读 → 没在做题
+    if age > idle:
         return {"doing": False, "etsRunning": True, "age": round(age, 1),
                 "pack": top, "questionId": qid,
                 "reason": f"最近 {age:.0f} 秒没有题目活动 —— 你并没在做题目"}
 
-    return {"doing": True, "etsRunning": True,
-            "age": 0.0 if mem_ok else round(age, 1),
+    return {"doing": True, "etsRunning": True, "age": round(age, 1),
             "pack": top, "questionId": qid, "reason": "正在做题"}
 
 
@@ -729,19 +715,6 @@ def parse_doing(root: str = "", idle: float = IDLE_SECONDS) -> dict | None:
         d["age"] = st["age"]
         d["subIndex"], d["subTotal"], d["subBy"] = _detect_sub(
             st["pack"]["path"], d)
-        # 内存里的 order（当前第几小题）优先于音频 atime 推断
-        qid = read_current_qid()
-        qs = d.get("questions") or []
-        if (qid and str(qid.get("entityId") or "") == str(d.get("realId") or "")
-                and qs):
-            try:
-                on = int(qid.get("order") or 0)
-            except (TypeError, ValueError):
-                on = 0
-            if 1 <= on <= len(qs):
-                d["subIndex"] = on - 1
-                d["subTotal"] = len(qs)
-                d["subBy"] = "memory"
     return d
 
 

@@ -47,34 +47,68 @@ WINDOW_TITLE = "SJDDADADAD · 内存跟题（纯离线）"
 VOCAB_JS = r"""
 (function () {
   var hash = location.hash || '';
-  var text = (document.body ? (document.body.innerText || '') : '')
-    .replace(/\u00a0/g, ' ');
-  var isVocab = hash.indexOf('homeworkWordQuestion') >= 0 ||
-                (text.indexOf('英译中') >= 0 && /\d+\s*\/\s*\d+/.test(text)) ||
-                (text.indexOf('中译英') >= 0 && /\d+\s*\/\s*\d+/.test(text)) ||
-                (text.indexOf('听音') >= 0 && /\d+\s*\/\s*\d+/.test(text));
-  return JSON.stringify({ isVocab: isVocab, hash: hash, text: text.slice(0, 4000) });
+  var mainText = (document.body ? (document.body.innerText || '') : '').replace(/\u00a0/g, ' ');
+  var frameText = '';
+  try {
+    var fs = document.querySelectorAll('iframe');
+    for (var f of fs) {
+      if (f.contentDocument && f.contentDocument.body) {
+        frameText += '\n' + (f.contentDocument.body.innerText || '');
+      }
+    }
+  } catch (e) {}
+  return JSON.stringify({ hash: hash, text: (mainText + '\n' + frameText).slice(0, 8000) });
 })()
 """
 
+import re as _re
+
+
+def _norm(s: str) -> str:
+    return _re.sub(r"\s+", " ", (s or "").lower()).strip()
+
+
+def _other_desk_windows() -> list[int]:
+    """列出所有属于其他进程的同标题窗口句柄"""
+    u32 = ctypes.windll.user32
+    out = []
+    W = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_long)
+
+    def cb(h, l):
+        n = u32.GetWindowTextLengthW(h)
+        if n:
+            b = ctypes.create_unicode_buffer(n + 1)
+            u32.GetWindowTextW(h, b, n + 1)
+            if b.value == WINDOW_TITLE:
+                p = ctypes.c_ulong()
+                u32.GetWindowThreadProcessId(h, ctypes.byref(p))
+                if p.value and p.value != os.getpid():
+                    out.append(h)
+        return True
+    u32.EnumWindows(W(cb), 0)
+    return out
+
 
 def _ensure_single_instance() -> bool:
-    """单实例：已运行则激活；--elevated 交接时关闭旧普通窗口后接管"""
+    """纯窗口句柄单实例（不用 Mutex，避免句柄持有导致永远 183 的闪退陷阱）"""
     u32 = ctypes.windll.user32
-    k32 = ctypes.windll.kernel32
     elevating = "--elevated" in sys.argv
-    for _ in range(25):            # 最多等 5 秒交接
-        k32.CreateMutexW(None, False, "SJDDADADAD_DeskSingleInstance_Mutex")
-        if k32.GetLastError() != 183:   # 拿到锁
-            return True
-        hwnd = u32.FindWindowW(None, WINDOW_TITLE)
-        if elevating and hwnd:
-            u32.PostMessageW(hwnd, 0x0010, 0, 0)   # WM_CLOSE 旧窗口
-        elif hwnd:
-            u32.ShowWindow(hwnd, 9)
-            u32.SetForegroundWindow(hwnd)
-            return False
-        time.sleep(0.2)
+    others = _other_desk_windows()
+    if not others:
+        return True
+    if elevating:
+        # 提权交接：通知旧窗口正常关闭，等它窗口真正消失后接管（最多等 6 秒）
+        for h in others:
+            u32.PostMessageW(h, 0x0010, 0, 0)
+        for _ in range(30):
+            if not _other_desk_windows():
+                return True
+            time.sleep(0.2)
+        # 超时还没关（旧窗口卡死）则不接管，避免双开
+        return False
+    # 普通启动：把已有窗口提到最前，自己静默退出（不抢焦点失败的兜底用 ShowWindow）
+    for h in others:
+        u32.ShowWindow(h, 9)
     return False
 
 
@@ -94,6 +128,7 @@ class App:
         self._mem_state: dict = {"ok": False, "reason": "未启动", "ts": 0.0}
         self._vocab_qs: list[dict] = []
         self._vocab_scan_ts = 0.0
+        self._pack_cache: dict = {}
 
         self._write_pid_file()
 
@@ -107,8 +142,6 @@ class App:
         self._build()
         self._keys()
 
-        if _is_admin():
-            threading.Thread(target=self._mem_loop, daemon=True).start()
         threading.Thread(target=self._watch_loop, daemon=True).start()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -130,63 +163,28 @@ class App:
             pass
         self.root.destroy()
 
-    # ─────────── 进程内读内存线程（仅管理员运行） ───────────
-    def _mem_loop(self):
-        try:
-            from felocal import memread
-        except Exception:
-            return
-        while True:
-            try:
-                r = memread.probe()
-                localpack.set_memory_probe(r)
-                self._mem_state = {"ok": bool(r.get("ok")),
-                                   "reason": r.get("reason") or "",
-                                   "ms": r.get("ms"), "ts": time.time()}
-            except Exception as e:
-                self._mem_state = {"ok": False, "reason": str(e)[:60],
-                                   "ts": time.time()}
-            time.sleep(0.5)
-
     # ─────────── 手动提权（仅用户点击触发一次，绝不自动循环） ───────────
     def elevate_manual(self):
+        # 优先走已配置的管理员计划任务（零 UAC），否则走一次 ShellExecute runas
+        try:
+            import subprocess
+            r = subprocess.run(
+                ["schtasks", "/query", "/tn", "SJDDADADAD_DeskMem"],
+                capture_output=True, timeout=4)
+            if r.returncode == 0:
+                subprocess.Popen(["schtasks", "/run", "/tn", "SJDDADADAD_DeskMem"],
+                                 creationflags=0x08000000)
+                return
+        except Exception:
+            pass
         try:
             if getattr(sys, "frozen", False):
                 exe, params = sys.executable, "--elevated"
             else:
-                # 用 pythonw 避免弹黑框
                 pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
                 exe = pyw if os.path.exists(pyw) else sys.executable
                 params = f'"{os.path.abspath(__file__)}" --elevated'
             ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, HERE, 1)
-        except Exception:
-            pass
-        # ShellExecuteW 返回说明 UAC 已处理（同意则新提权进程正在启动，会 WM_CLOSE 本窗口；
-        # 拒绝则保留本窗口继续用普通权限）
-        self.root.after(1500, self._close_if_other_exists)
-
-    def _close_if_other_exists(self):
-        try:
-            u32 = ctypes.windll.user32
-            hwnds = []
-
-            W = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_long)
-
-            def cb(h, l):
-                n = u32.GetWindowTextLengthW(h)
-                if n:
-                    b = ctypes.create_unicode_buffer(n + 1)
-                    u32.GetWindowTextW(h, b, n + 1)
-                    if b.value == WINDOW_TITLE and h != self.root.winfo_id():
-                        # 注意 winfo_id 是内层 Tk 窗口句柄，这里按 PID 比较更准
-                        p = ctypes.c_ulong()
-                        u32.GetWindowThreadProcessId(h, ctypes.byref(p))
-                        if p.value != os.getpid():
-                            hwnds.append(h)
-                return True
-            u32.EnumWindows(W(cb), 0)
-            if hwnds:
-                self._on_close()
         except Exception:
             pass
 
@@ -312,9 +310,9 @@ class App:
         self.idx = max(0, min(self.idx + d, len(self.questions) - 1))
         self._show(self.questions[self.idx])
 
-    # ─────────── 页面探测 ───────────
-    def _read_vocab_page(self):
-        """通过 CDP 找 E听说 的词汇做题页；不是词汇页返回 None"""
+    # ─────────── 页面读取与匹配 ───────────
+    def _read_ets_page(self) -> dict | None:
+        """读 E听说 主页面 CDP 文本与路由（只读 DOM，不碰文件 atime）"""
         try:
             if not cdp.probe_port():
                 return None
@@ -322,17 +320,110 @@ class App:
         except Exception:
             return None
         for t in targets:
+            url = t.get("url") or ""
+            if "ets-student-pc-web" not in url and "index.html" not in url:
+                continue
             try:
                 val, _ = cdp.eval_js(t.get("webSocketDebuggerUrl", ""),
                                      VOCAB_JS, timeout=2.0)
-                if not val:
-                    continue
-                d = json.loads(val)
-                if d.get("isVocab"):
-                    return d
+                if val:
+                    return json.loads(val)
+            except Exception:
+                continue
+        # 兜底：任意能读到的 target
+        for t in targets:
+            try:
+                val, _ = cdp.eval_js(t.get("webSocketDebuggerUrl", ""),
+                                     VOCAB_JS, timeout=2.0)
+                if val:
+                    return json.loads(val)
             except Exception:
                 continue
         return None
+
+    def _cached_pack(self, p: dict):
+        path = p["path"]
+        ent = self._pack_cache.get(path)
+        if ent and ent[0] == p.get("mtime"):
+            return ent[1]
+        d = localpack.parse_pack(path)
+        self._pack_cache[path] = (p.get("mtime"), d)
+        return d
+
+    def _match_local_by_screen(self, page_hash: str, page_text: str):
+        """
+        严格按页面真实出现的文字匹配本地资源包：
+        绝不使用文件 atime，也绝不使用内存旧日志里的 entity_id。
+        首页/列表页或非做题路由直接返回 None。
+        """
+        h = (page_hash or "").lower()
+        if any(bad in h for bad in ("main/home", "homeworklist", "main/user", "login")):
+            return None
+        page_norm = _norm(page_text)
+        if len(page_norm) < 20:
+            return None
+
+        # 优先限定在当前 set_id（如果 URL 或页面参数带 set_id）
+        packs = localpack.list_packs()
+        ms = _re.search(r"set_id=(\d+)", page_hash or "")
+        if ms:
+            sid = ms.group(1)
+            same = [p for p in packs if str(p["setId"]) == sid]
+            if same:
+                packs = same
+
+        best = None
+        best_score = 0
+        for p in packs:
+            d = self._cached_pack(p)
+            if not d or not d.get("questions"):
+                continue
+            hits = 0
+            sub_idx = -1
+            qs = d["questions"]
+            for i, q in enumerate(qs):
+                stems_hit = False
+                st = _norm(q.get("stem") or "")
+                # 排除「短文朗读（本题无标准答案…）」这类通用样板题干
+                if (len(st) >= 12 and "本题无标准答案" not in st
+                        and "无标准答案" not in st and st in page_norm):
+                    hits += 2
+                    stems_hit = True
+                # 答案文本（朗读原文/答案句子）逐句全文匹配
+                for a in (q.get("answers") or []):
+                    na = _norm(a)
+                    if len(na) >= 15 and na in page_norm:
+                        hits += 2
+                        stems_hit = True
+                # passage 整段/片段匹配（朗读短文首句常在 passage 里）
+                pas = _norm(d.get("passage") or "")
+                if len(pas) >= 25 and pas[:50] in page_norm:
+                    hits += 3
+                    stems_hit = True
+                # 选项匹配（选择题每题 4 个选项在屏幕上）
+                opts = q.get("options") or []
+                ohit = sum(1 for o in opts if len(_norm(o.get("text") or "")) >= 4
+                           and _norm(o.get("text") or "") in page_norm)
+                if ohit >= 2:
+                    hits += ohit
+                    stems_hit = True
+                # 记录当前屏上最像的小题索引（多个命中时取最后匹配到的）
+                if stems_hit:
+                    sub_idx = i
+            if hits > best_score and hits >= 2:
+                best_score = hits
+                best = (d, sub_idx)
+
+        if not best:
+            return None
+        d, sub_idx = best
+        out = dict(d)
+        qs = out.get("questions") or []
+        out["subIndex"] = sub_idx if 0 <= sub_idx < len(qs) else 0
+        out["subTotal"] = len(qs)
+        out["subBy"] = "screen"
+        out["age"] = 0.0
+        return out
 
     def _match_vocab_q(self, page_text: str) -> dict | None:
         """用页面上的选项文字和单词匹配当前题"""
@@ -403,29 +494,35 @@ class App:
                     self._ets_shown = False
 
                 adm = _is_admin()
-                # 状态栏更新（只改文字，不重建控件，不会闪）
-                if adm:
-                    ms = self._mem_state.get("ms")
-                    ok = self._mem_state.get("ok")
-                    rs = self._mem_state.get("reason") or ""
-                    st_txt = f"内存读取中 · {ms}ms" if ok else f"内存：{rs or '无目标进程'}"
-                else:
-                    st_txt = "普通权限（CDP 跟题）"
+                st_txt = ("内存模式（管理员）" if adm else "普通权限（文本跟题）")
                 self.root.after(0, lambda t=st_txt: self.mem_lbl.configure(text=t))
 
                 if not (self.auto and not self._manual):
                     time.sleep(0.4)
                     continue
 
-                # 1) 先看是不是词汇做题页
-                vp = self._read_vocab_page()
-                if vp is not None:
-                    text = vp.get("text") or ""
+                page = self._read_ets_page()
+                if page is None:
+                    self.root.after(0, lambda r=running: self._show_idle(
+                        r, sub_hint="CDP 未连上 E听说 页面"))
+                    time.sleep(0.5)
+                    continue
+
+                phash = page.get("hash") or ""
+                text = page.get("text") or ""
+                is_vocab = (
+                    "homeworkwordquestion" in phash.lower() or
+                    (("英译中" in text or "中译英" in text or "听音选词" in text)
+                     and _re.search(r"\d+\s*/\s*\d+", text[:120]) is not None)
+                )
+
+                # 1) 词汇做题页：纯内存扫描题组 + 当前页选项匹配
+                if is_vocab:
                     if adm and time.time() - last_vocab_scan > 3.5:
                         last_vocab_scan = time.time()
                         try:
                             from felocal import memread
-                            found = memread.scan_vocab_questions(max_seconds=2.5)
+                            found = memread.scan_vocab_questions(max_seconds=3.0)
                             if found:
                                 self._vocab_qs = found
                         except Exception:
@@ -436,46 +533,21 @@ class App:
                         self.root.after(0, lambda dd=pd:
                                         self._auto_show_pack(dd))
                     else:
-                        # 提示为什么没答案
-                        hint = ("内存中未扫到本题组（请确认已用管理员模式运行）"
+                        hint = ("内存中未扫到本题组（请点右上角切到内存模式）"
                                 if not adm else
                                 f"已读内存 {len(self._vocab_qs)} 题，正在匹配当前词…")
-                        self.root.after(0, lambda h=hint, t=text[:60]:
+                        self.root.after(0, lambda h=hint:
                                         self._show_idle(None, sub_hint=h))
                     time.sleep(0.4)
                     continue
 
-                # 2) 普通题：优先用本机原来稳定的 CDP 本地资源包定位
-                #    如果是管理员，优先用内存读到的 entityId 定位（响应更快）
-                shown = False
-                if adm:
-                    mem = localpack.read_current_qid()
-                    eid = str(mem.get("entityId") or "") if mem else ""
-                    if eid:
-                        pk = next((p for p in localpack.list_packs()
-                                   if str(p["realId"]) == eid), None)
-                        d = localpack.parse_pack(pk["path"]) if pk else None
-                        if d and d.get("questions"):
-                            qs = d["questions"]
-                            try:
-                                order = int(mem.get("order") or 1)
-                            except Exception:
-                                order = 1
-                            d["subIndex"] = order - 1 if 1 <= order <= len(qs) else 0
-                            d["subTotal"] = len(qs)
-                            d["subBy"] = "memory"
-                            d["age"] = 0.0
-                            self.root.after(0, lambda dd=d:
-                                            self._auto_show_pack(dd))
-                            shown = True
-                if not shown:
-                    d = localpack.parse_doing()
-                    if d and d.get("questions"):
-                        self.root.after(0, lambda dd=d: self._auto_show_pack(dd))
-                        shown = True
-                if not shown:
+                # 2) 普通题：严格按屏幕文字匹配资源包（首页/atime 绝不触发）
+                d = self._match_local_by_screen(phash, text)
+                if d and d.get("questions"):
+                    self.root.after(0, lambda dd=d: self._auto_show_pack(dd))
+                else:
                     self.root.after(0, lambda r=running:
-                                    self._show_idle(r, sub_hint=""))
+                                    self._show_idle(r, sub_hint="未在答题页（当前页没有匹配的题目文字）"))
             except Exception:
                 pass
             time.sleep(0.45)
