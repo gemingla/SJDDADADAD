@@ -211,9 +211,15 @@ def list_homeworks(scope: str = "todo") -> dict:
     details = _fetch_all_details(token, items, pid)
 
     payloads: list[dict] = []
+    from . import vocab as _vocab
     for h in items:
         meta = P.homework_payload(h)
         info = details.get(h.id) or {}
+        if _vocab.is_vocab(h.raw):
+            si = _vocab.score_info(
+                token, h.id, str(h.raw.get("resource_id") or "239"))
+            if si:
+                info.update(si)
         if info.get("_error"):
             meta.update({"detailOk": False,
                          "detailError": info["_error"],
@@ -606,6 +612,16 @@ def parse_homework(name: str, cache_bust: bool = False,
             store.update(token="")
             return {"ok": False, "needLogin": True, "error": "登录已过期"}
         return {"ok": False, "error": "没找到这份作业，刷新列表再看"}
+
+    # 词汇训练（FirstColumnType=127）：不走资源包，直接调 g/homework/struct
+    from . import vocab as _vocab
+    if _vocab.is_vocab(target.raw):
+        rid = str(target.raw.get("resource_id") or "239")
+        payload = _vocab.parse_vocab(
+            token, target.id, resource_id=rid, name=target.name, raw=target.raw)
+        if payload.get("ok"):
+            _parsed_cache[ck] = payload
+        return payload
 
     # 同一份作业里可能有重复 url，按出现顺序编号，避免 index() 拿到错位置
     jobs: list[tuple[int, dict]] = list(enumerate(target.contents))

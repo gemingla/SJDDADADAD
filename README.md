@@ -11,6 +11,7 @@
 - **本地题库 + 自动跟题**：桌面程序 0.5 秒轮询 E听说 进程，检测到打开就自动启动
 - **网页端**：液态玻璃风格的答案查看器，支持待完成/已完成/全部作业分类
 - **快速清理**：单题跟读作业的一键评分改写（详见 `reports/`）
+- **词汇训练支持 + 一键完成**：支持 `first_column_id=127`（`VocabularyModule`）的词汇训练作业（不走本地 ZIP，直接 `g/homework/struct` 取题和答案）；网页端「一键完成」通过 `g/homework/score-sync` 按官方参数提交所有答案并回读分数，无需麦克风
 - **常驻守护**：开机自启、进程守护、原子写入状态
 
 ## 📦 独立桌面版（免安装 exe）
@@ -71,6 +72,7 @@ felocal/
   cdp.py            极简 WebSocket/CDP 客户端
   etlive.py         CDP 实时题型与小题识别
   autoclear.py      快速清理（单题评分改写）
+  vocab.py          词汇训练作业解析 + 一键完成（score-sync）
   localbank.py      从本地资源包离线建库（独立版首次启动用）
   ...
 build_desktop.py    打包独立桌面版 exe（PyInstaller）

@@ -1437,6 +1437,8 @@ kbd{
       <button class="btn ghost sm" onclick="dl()">导出 TXT</button>
       <button class="btn ghost sm" onclick="quickClear()" id="btnQuickClear"
               style="display:none;background:linear-gradient(135deg,#ff9a9e,#fecfef);border-color:#ffb6c1">快速清理</button>
+      <button class="btn ghost sm" onclick="vocabComplete()" id="btnVocabComplete"
+              style="display:none;background:linear-gradient(135deg,#b8f2d4,#8be8c4);border-color:#7be3be;color:#065f46;font-weight:bold">一键完成</button>
     </div>
     <div id="followBar" class="follow-bar hidden">
       <span class="fpulse"></span>
@@ -1781,6 +1783,8 @@ async function openHW(name, id) {
   const isRead = SECTIONS.length > 0 && SECTIONS.every(s =>
     READ_TYPES.includes(s.type) || READ_TYPES.includes(s.structure_type));
   $('btnQuickClear').style.display = isRead ? '' : 'none';
+  const isVocab = !!d.isVocab || (SECTIONS.length > 0 && SECTIONS.every(s => s.type === 'vocab'));
+  $('btnVocabComplete').style.display = isVocab ? '' : 'none';
   render(d);
 }
 
@@ -2161,6 +2165,40 @@ async function copyAll() {
 function dl() {
   if (CURRENT) location.href = '/api/export?name=' + encodeURIComponent(CURRENT)
     + '&id=' + encodeURIComponent(CURRENT_ID || '');
+}
+
+/* ─────────── 词汇训练一键完成 ─────────── */
+async function vocabComplete() {
+  if (!CURRENT_ID) { alert('这份作业没有 ID，无法一键完成'); return; }
+  const btn = $('btnVocabComplete');
+  const nQ = (SECTIONS || []).reduce((acc, s) => acc + ((s.questions || []).length), 0);
+  const go = confirm(
+    `将把这份词汇训练的 ${nQ} 道题全部按正确答案自动提交（约 5–10 秒）。\n\n` +
+    `说明：无需麦克风、无需先在 E听说 里做，提交后直接回读分数。\n` +
+    `确认开始吗？`);
+  if (!go) return;
+  const old = btn.textContent;
+  btn.textContent = '提交中…';
+  btn.disabled = true;
+  try {
+    const d = await api('/api/vocab/complete', {id: CURRENT_ID});
+    if (d.ok) {
+      const pt = (d.point !== null && d.point !== undefined) ? d.point : '100';
+      let msg = `✓ 一键完成成功\n已提交 ${d.count} 道题，得分：${pt} 分`;
+      if (d.complete !== null && d.complete !== undefined) msg += `\n完成度：${d.complete}%`;
+      if (d.skipped && d.skipped.length) msg += `\n跳过（需朗读）：${d.skipped.length} 题`;
+      alert(msg);
+      await loadList();
+      openHW($('viewName').textContent || '词汇训练', CURRENT_ID);
+    } else {
+      alert('✗ 一键完成失败：' + (d.error || '未知错误'));
+    }
+  } catch (e) {
+    alert('✗ 请求出错：' + e);
+  } finally {
+    btn.textContent = old;
+    btn.disabled = false;
+  }
 }
 
 /* ─────────── 快速清理（仅跟读题） ─────────── */

@@ -642,6 +642,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(r)
                 return
 
+            if path == "/api/vocab/complete":
+                # 词汇训练一键完成（纯选择题/拼写，走 score-sync）
+                hid = str(data.get("id") or "").strip()
+                if not hid:
+                    self._json({"ok": False, "error": "缺少作业 ID"})
+                    return
+                try:
+                    from felocal import vocab
+                    with _op_lock:
+                        r = vocab.complete_vocab(hid)
+                    self._json(r)
+                except Exception as e:
+                    self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
+                return
+
             if path == "/api/quickclear":
                 # 快速清理 —— 仅跟读评分题型
                 hid = str(data.get("id") or "").strip()
