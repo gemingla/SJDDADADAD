@@ -207,6 +207,62 @@ def _is_blank(data: bytes) -> bool:
 
 
 # ─────────── 核心 ───────────
+RE_VOCAB_ITEM = re.compile(
+    rb'"type_name"\s*:\s*"[^"]*".{0,4000}?"option"\s*:\s*"(?:\\.|[^"\\])*"',
+    re.S)
+
+
+def scan_vocab_questions(max_seconds: float = 4.0) -> list[dict]:
+    """
+    从 E听说 进程内存里扫描词汇训练接口返回的题目数组片段。
+    返回 [{content, translate, answer, option, question_type, type_name}]，只在内存中使用。
+    需要管理员权限（SeDebugPrivilege 已自动尝试开启）。
+    """
+    import json
+    t0 = time.time()
+    pids = ets_pids()
+    if not pids:
+        return []
+
+    procs = []
+    for pid in pids:
+        h = open_proc(pid)
+        if not h:
+            continue
+        try:
+            regs = regions_private(h)
+            procs.append((sum(s for _, s in regs), h, regs))
+        except Exception:
+            pass
+    procs.sort(key=lambda x: -x[0])
+
+    seen = {}
+    limit = 700 * 1024 * 1024
+    scanned = 0
+    for total, h, regs in procs[:4]:
+        for addr, size in sorted(regs, key=lambda x: x[1]):
+            if scanned > limit or (time.time() - t0) > max_seconds:
+                break
+            data = read(h, addr, size)
+            if not data or b'"type_name"' not in data or b'"option"' not in data:
+                continue
+            scanned += len(data)
+            for m in RE_VOCAB_ITEM.finditer(data):
+                try:
+                    d = json.loads((b"{" + m.group(0) + b"}").decode("utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(d, dict) or "answer" not in d:
+                    continue
+                key = f"{d.get('id') or d.get('content')}:{d.get('question_type')}"
+                seen[key] = d
+            if len(seen) >= 35:
+                break
+        if len(seen) >= 35 or (time.time() - t0) > max_seconds:
+            break
+    return list(seen.values())
+
+
 def probe(max_mb: int = 300, early_exit: bool = True) -> dict:
     """
     读内存拿当前题。
