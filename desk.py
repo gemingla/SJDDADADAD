@@ -38,6 +38,26 @@ def _ensure_single_instance() -> bool:
         return False
     return True
 
+
+def _ensure_admin() -> bool:
+    """读 E听说 内存需要管理员权限。未提权则用 runas 重启自己一次后退出。
+    必须在单实例检查之后调用，避免已有窗口时重复弹 UAC。"""
+    k32 = ctypes.windll.kernel32
+    if ctypes.windll.shell32.IsUserAnAdmin():
+        return True
+    try:
+        if getattr(sys, "frozen", False):
+            exe = sys.executable
+            params = "--elevated"
+        else:
+            exe = sys.executable
+            params = f'"{os.path.abspath(__file__)}" --elevated'
+        # ShellExecuteW runas：成功返回 >32
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, HERE, 1)
+        return int(rc or 0) <= 32
+    except Exception:
+        return False
+
 HERE = (os.path.dirname(os.path.abspath(sys.executable))
         if getattr(sys, "frozen", False)
         else os.path.dirname(os.path.abspath(__file__)))
@@ -427,6 +447,19 @@ class App:
         self.root.mainloop()
 
 
+def _write_pid_file():
+    try:
+        p = os.path.join(HERE, "data", "desk.pid")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
+    # 顺序很关键：先查单实例 → 再提权 → 再写 pid → 运行窗口
     if _ensure_single_instance():
-        App().run()
+        if _ensure_admin():
+            _write_pid_file()
+            App().run()
